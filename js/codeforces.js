@@ -79,7 +79,7 @@ function findProblem(p) {
   return [...new Set(PROBLEMS.has(id) ? [id, ...twins] : twins)];
 }
 
-const progressKey = student => 'ladder-progress:' + student.handle.toLowerCase();
+const progressKey = student => 'ladder-solved:' + student.handle.toLowerCase();
 function readProgress(student) {
   const saved = store.get(progressKey(student));
   return saved && saved.size === PROBLEMS.size ? saved : null;
@@ -88,9 +88,12 @@ function readProgress(student) {
 function addSubmissions(progress, submissions) {
   for (const s of [...submissions].sort((a, b) => a.id - b.id)) {
     if (s.id <= progress.lastId) continue;
-    if (!s.verdict || s.verdict === 'TESTING') break;     // ещё проверяется, прочитаем в следующий раз
+    /* Свежая посылка ещё проверяется: прочитаем в следующий раз. Старые без вердикта так и останутся, их пропускаем. */
+    const pending = !s.verdict || s.verdict === 'TESTING';
+    if (pending && Date.now() / 1000 - s.creationTimeSeconds < 3600) break;
     progress.lastId = s.id;
     progress.lastSeen = s.creationTimeSeconds;
+    if (pending) continue;
     for (const id of findProblem(s.problem)) {
       if (progress.solved[id]) continue;
       if (s.verdict === 'OK') progress.solved[id] = s.creationTimeSeconds;
