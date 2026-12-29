@@ -1,0 +1,131 @@
+/* Задачи и лесенки из папки data, связь с Codeforces и сохранённые отметки. */
+
+const PROBLEMS = new Map(PROBLEM_LIST.trim().split('\n').map(line => {
+  const [, id, contest, index, rating, name] = line.match(/^((\d+)([A-Z]\d?)) (\d+) (.+)$/);
+  return [id, { id, contest: Number(contest), index, rating: Number(rating), name }];
+}));
+
+const STUDENTS = Object.entries(LADDERS).map(([handle, steps]) => {
+  const tasks = [];
+  return {
+    handle, tasks,
+    steps: steps.map(([name, read, ids], i) => ({
+      n: i + 1, name, read,
+      tasks: ids.split(' ').map(id => {
+        const task = { ...PROBLEMS.get(id), step: i + 1, n: tasks.length + 1 };
+        tasks.push(task);
+        return task;
+      }),
+    })),
+  };
+});
+
+const problemUrl = t => `https://codeforces.com/problemset/problem/${t.contest}/${t.index}?locale=ru`;
+const editorialUrl = t => EDITORIALS[t.contest] ? `https://codeforces.com/blog/entry/${EDITORIALS[t.contest]}?locale=ru` : '';
+
+/* ---------- Память браузера ---------- */
+
+const spare = {};       // если память недоступна, страница работает до закрытия вкладки
+const store = {
+  get(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return spare[key] || null; } },
+  set(key, value) { spare[key] = value; try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* хватит spare */ } },
+};
+
+/* ---------- Запросы к Codeforces ---------- */
+
+const API = 'https://codeforces.com/api/';
+const GAP = 2100;                       // Codeforces разрешает один запрос в две секунды
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+let queue = Promise.resolve(), lastCall = 0;
+
+async function getJson(url) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 40000);
+  try { return await (await fetch(url, { signal: stop.signal })).json(); }
+  finally { clearTimeout(timer); }
+}
+
+/* Запросы идут строго по одному. Лимит и обрывы связи повторяются, ошибка в хэндле нет. */
+function cf(method, params) {
+  const url = API + method + '?' + new URLSearchParams({ ...params, lang: 'ru' });
+  const job = async () => {
+    for (let attempt = 1; ; attempt++) {
+      await sleep(Math.max(0, lastCall + GAP - Date.now()));
+      lastCall = Date.now();
+      let data = null;
+      try { data = await getJson(url); } catch (e) { /* повторим ниже */ }
+      if (data && data.status === 'OK') return data.result;
+      const comment = data ? data.comment || '' : '';
+      const temporary = !data || /limit|unavailable|temporar/i.test(comment);
+      if (!temporary) throw new Error(/not found/i.test(comment) ? 'Codeforces не знает такого хэндла' : 'Codeforces ответил: ' + comment);
+      if (attempt >= 4) throw new Error('Codeforces сейчас не отвечает');
+      await sleep(1000 * attempt + Math.random() * 1500);
+    }
+  };
+  const run = queue.then(job);
+  queue = run.catch(() => {});
+  return run;
+}
+
+/* ---------- Что решено ---------- */
+
+/* Одна задача бывает в соседних раундах Div. 1 и Div. 2 под разными номерами: узнаём её по названию. */
+const plain = name => name.toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, '');
+const BY_NAME = new Map();
+for (const p of PROBLEMS.values()) BY_NAME.set(plain(p.name), [...(BY_NAME.get(plain(p.name)) || []), p]);
+function findProblem(p) {
+  const id = p.contestId + p.index;
+  const twins = (BY_NAME.get(plain(p.name)) || []).filter(t => Math.abs(t.contest - p.contestId) <= 3).map(t => t.id);
+  return [...new Set(PROBLEMS.has(id) ? [id, ...twins] : twins)];
+}
+
+const progressKey = student => 'ladder-progress:' + student.handle.toLowerCase();
+function readProgress(student) {
+  const saved = store.get(progressKey(student));
+  return saved && saved.size === PROBLEMS.size ? saved : null;
+}
+
+function addSubmissions(progress, submissions) {
+  for (const s of [...submissions].sort((a, b) => a.id - b.id)) {
+    if (s.id <= progress.lastId) continue;
+    if (!s.verdict || s.verdict === 'TESTING') break;     // ещё проверяется, прочитаем в следующий раз
+    progress.lastId = s.id;
+    progress.lastSeen = s.creationTimeSeconds;
+    for (const id of findProblem(s.problem)) {
+      if (progress.solved[id]) continue;
+      if (s.verdict === 'OK') progress.solved[id] = s.creationTimeSeconds;
+      else if (!['COMPILATION_ERROR', 'SKIPPED'].includes(s.verdict)) progress.tries[id] = (progress.tries[id] || 0) + 1;
+    }
+  }
+  return progress;
+}
+
+async function refreshProgress(student) {
+  const progress = readProgress(student) || { size: PROBLEMS.size, lastId: 0, lastSeen: 0, solved: {}, tries: {} };
+  const all = { handle: student.handle, from: 1, count: 10000 };
+  let list = await cf('user.status', progress.lastId ? { ...all, count: 100 } : all);
+  if (progress.lastId && list.length === 100 && list[99].id > progress.lastId) list = await cf('user.status', all);
+  addSubmissions(progress, list);
+  progress.updated = Date.now();
+  store.set(progressKey(student), progress);
+  return progress;
+}
+
+/* ---------- Таймер и открытые подсказки ---------- */
+
+const LONGEST = 3 * 3600e3;             // забытый таймер останавливается сам
+const workKey = student => 'ladder-work:' + student.handle.toLowerCase();
+const readWork = student => store.get(workKey(student)) || { current: '', tasks: {} };
+const saveWork = (student, work) => store.set(workKey(student), work);
+const waitsOf = task => WAITS.find(([to]) => task.rating <= to).slice(1).map(m => m * 60e3);
+const entryOf = (work, id) => (work.tasks[id] = work.tasks[id] || { ms: 0, since: 0, open: 0 });
+const spentOn = (entry, now = Date.now()) => Math.min(LONGEST, entry.ms + (entry.since ? Math.max(0, now - entry.since) : 0));
+
+function pause(entry, now = Date.now()) {
+  entry.ms = spentOn(entry, now);
+  entry.since = 0;
+}
+function start(work, id) {
+  Object.values(work.tasks).forEach(e => e.since && pause(e));     // одновременно идёт только один таймер
+  entryOf(work, id).since = Date.now();
+}
