@@ -18,9 +18,6 @@ const dayMonth = seconds => { const d = new Date(seconds * 1000); return `${d.ge
 const clock = ms => new Date(ms).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 const two = n => String(n).padStart(2, '0');
 const digits = ms => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600); return (h ? h + ':' + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + two(s % 60); };
-const lower = s => s[0].toLowerCase() + s.slice(1);
-/* Имена тем с большой буквы внутри фразы оставляем как есть: СНМ, НОД. */
-const inline = s => /^[А-ЯЁ]{2}/.test(s) ? s : lower(s);
 const rich = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 const link = (url, text, cls = '') => `<a ${cls ? `class="${cls}" ` : ''}href="${url}" target="_blank" rel="noopener">${text}</a>`;
 const findStudent = h => STUDENTS.find(s => s.handle.toLowerCase() === h.toLowerCase());
@@ -54,7 +51,7 @@ function renderLogin(message = '') {
   const demo = [[1000, 16, 14], [800, 58, 4], [1400, 78, 28], [1200, 38, 34], [1600, 56, 56], [1800, 8, 54], [2000, 80, 66]];
   root.innerHTML = `<header class="sky login"><div class="wrap">
     <div class="intro"><h1>Лесенка</h1>
-      <p class="lead">120 задач Codeforces, подобранных под тебя: от простых к сложным. Решённые отметятся сами, а если застрял, по таймеру откроются подсказки.</p>
+      <p class="lead">120 задач Codeforces, подобранных под тебя. Темы идут вперемешку: чем решать, догадайся сам. Решённые отметятся сами, а если застрял, по таймеру откроются подсказки.</p>
       <form id="enter"><label for="handle">Хэндл на Codeforces</label>
         <div class="field"><input id="handle" autocomplete="username" autocapitalize="off" spellcheck="false" required><button>Начать</button></div>
         <p class="error" role="alert">${message}</p></form></div>
@@ -77,6 +74,9 @@ const openSteps = new Set();
 
 const solvedAt = task => view.progress && view.progress.solved[task.id];
 const triesOf = task => (view.progress && view.progress.tries[task.id]) || 0;
+/* Сложность не видна заранее, чтобы не настраивала на лёгкую или трудную задачу. */
+const known = task => SHOW_RATING || solvedAt(task) || (view.work.tasks[task.id] || {}).open === HINT_NAMES.length;
+const label = task => task.id + (known(task) ? `, сложность ${task.rating}` : '');
 function nextAfter(task) {
   const { tasks } = view.student;
   const order = [...tasks.slice(task.n), ...tasks.slice(0, task.n - 1)];
@@ -100,14 +100,13 @@ function hintState(i, spent, entry, done) {
 }
 
 function hintRow(i, state) {
-  const { task, student } = view;
+  const { task } = view;
   let body = '';
   if (state === 'open') {
     body = `<p class="text">${rich(HINTS[task.id][i])}</p>`;
     if (i === 2) {
-      const step = student.steps[task.step - 1], links = [];
-      if (editorialUrl(task)) links.push(link(editorialUrl(task), 'Разбор на Codeforces'));
-      if (step.read) links.push(link(step.read[1], 'Теория: ' + inline(step.read[0])));
+      const links = theoryOf(task).map(([name, url]) => link(url, 'Теория: ' + esc(name)));
+      if (editorialUrl(task)) links.unshift(link(editorialUrl(task), 'Разбор на Codeforces'));
       if (links.length) body += `<p class="links">${links.join('')}</p>`;
     }
   } else if (state === 'ready') body = `<button class="small" data-open="${i}">Открыть</button>`;
@@ -125,7 +124,7 @@ function renderCard() {
   $('#card').innerHTML = `
     <p class="place">Задача ${task.n} из ${student.tasks.length}</p>
     <h2>${link(problemUrl(task), esc(task.name))}</h2>
-    <p class="meta">${task.id}, сложность ${task.rating}${tries && !done ? `<span class="bad">${attempts(tries)}</span>` : ''}</p>
+    <p class="meta">${label(task)}${tries && !done ? `<span class="bad">${attempts(tries)}</span>` : ''}</p>
     ${done ? `<p class="good won">Решена ${dayMonth(done)}${spent >= 60e3 ? ` за ${minutes(Math.round(spent / 60e3))}` : ''}</p>${next ? '' : '<p>Все задачи лесенки решены. Покажи ментору!</p>'}
       <div class="buttons">${nextButton}</div>`
     : `<div class="buttons">${link(problemUrl(task), 'Решать на Codeforces', 'button')}${nextButton}</div>
@@ -142,7 +141,7 @@ function renderCard() {
     if ($('#check')) $('#check').onclick = () => check(true);
   }
   $('#card').querySelectorAll('[data-open]').forEach(b => {
-    b.onclick = () => { entry.open = Number(b.dataset.open) + 1; saveWork(student, work); renderCard(); };
+    b.onclick = () => { entry.open = Number(b.dataset.open) + 1; saveWork(student, work); renderCard(); renderStep(task.step); };
   });
   tick();
 }
@@ -179,14 +178,14 @@ function rung(task) {
   const text = done ? dayMonth(done) : entry && entry.since ? 'Решаешь сейчас' : tries ? attempts(tries) : '';
   return `<li><a class="task ${cls}${task === view.task ? ' here' : ''}" href="#${esc(view.student.handle)}/${task.id}" ${task === view.task ? 'aria-current="true"' : ''}>
     ${balloon(task.rating, cls)}<span class="name">${esc(task.name)}</span>
-    <span class="meta">${task.id}, сложность ${task.rating}</span>${text ? `<span class="state">${text}</span>` : ''}</a></li>`;
+    <span class="meta">${label(task)}</span>${text ? `<span class="state">${text}</span>` : ''}</a></li>`;
 }
 
 function stepBlock(step) {
-  const done = step.tasks.filter(solvedAt).length, first = step.tasks[0].rating, last = step.tasks[step.tasks.length - 1].rating;
-  return `<summary><span class="num">${step.n}</span><span class="topic">${step.name}</span><span class="range">${first === last ? first : `${first}–${last}`}</span>
-      <span class="count">${done} из ${step.tasks.length}</span></summary>
-    <div class="body">${step.read ? `<p class="read">Теория: ${link(step.read[1], step.read[0])}</p>` : ''}<ol class="rungs">${step.tasks.map(rung).join('')}</ol></div>`;
+  const state = t => solvedAt(t) ? 'done' : triesOf(t) ? 'tried' : 'todo';
+  return `<summary><span class="num"><span class="unseen">Ступень </span>${step.n}</span><span class="row">${step.tasks.map(t => balloon(t.rating, state(t))).join('')}</span>
+      <span class="count">${step.tasks.filter(solvedAt).length} из ${step.tasks.length}</span></summary>
+    <div class="body"><ol class="rungs">${step.tasks.map(rung).join('')}</ol></div>`;
 }
 function renderStep(n) { const box = $(`details[data-step="${n}"]`); if (box) box.innerHTML = stepBlock(view.student.steps[n - 1]); }
 
@@ -196,17 +195,27 @@ function renderLadder() {
   root.innerHTML = `<header class="sky"><div class="wrap">
       <div class="intro"><h1>${esc(student.handle)}</h1>
         <p class="score"><b>${done.length}</b> из ${plural(tasks.length, 'задачи', 'задач', 'задач')}</p>
-        <p>Ступень ${step.n} из ${steps.length}: ${inline(step.name)}</p>
+        <p>Ступень ${step.n} из ${steps.length}</p>
         <button class="plain" id="leave">Другой хэндл</button></div>
       ${cloud(done)}</div></header>
-    <main class="wrap two"><section id="card" aria-live="off"></section>
+    <main class="wrap two"><div class="left">${tagsNote()}<section id="card" aria-live="off"></section></div>
       <section class="ladder"><h2>Вся лесенка</h2>${steps.map(s => `<details data-step="${s.n}" ${openSteps.has(s.n) ? 'open' : ''}>${stepBlock(s)}</details>`).join('')}</section></main>
     <footer class="wrap"><p id="fresh">${freshNote()}</p><button class="plain" id="reload">Обновить</button></footer>`;
   $('#leave').onclick = () => { store.set('ladder-me', ''); location.hash = ''; };
+  if ($('#tags')) $('#tags button').onclick = () => { store.set('ladder-tags', 'hidden'); $('#tags').remove(); };
   $('#reload').onclick = () => check(true);
   root.querySelectorAll('details').forEach(d => { d.ontoggle = () => openSteps[d.open ? 'add' : 'delete'](Number(d.dataset.step)); });
   renderCard();
+  stick.disconnect();
+  stick.observe($('.left'));
 }
+/* Карточка едет рядом со списком. Если она выше экрана, останавливаемся на её нижнем краю, иначе конец решения не увидеть. */
+const stick = new ResizeObserver(([{ target }]) => { target.style.top = Math.min(0, innerHeight - target.offsetHeight) + 'px'; });
+window.addEventListener('resize', () => { const left = $('.left'); if (left) { stick.unobserve(left); stick.observe(left); } });
+/* На странице задачи Codeforces сам показывает теги. Просим отключить их один раз. */
+const tagsNote = () => store.get('ladder-tags') ? '' : `<section id="tags"><h2>Спрячь теги на Codeforces</h2>
+    <p>Они стоят рядом с условием и подсказывают, чем решать. Войди в свой аккаунт, открой ${link('https://codeforces.com/problemset?locale=ru', 'архив задач')} и справа под профилем сними галочку про теги нерешённых задач (Show tags for unsolved problems).</p>
+    <button class="small ghost">Готово</button></section>`;
 const freshNote = () => view.note || (view.progress ? `Данные Codeforces на ${clock(view.progress.updated)}.` : '');
 function say(note) { view.note = note; const box = document.getElementById('fresh'); if (box) box.textContent = freshNote(); }
 
@@ -265,7 +274,7 @@ const mentorErrors = {};
 function mentorRow({ student, progress, done, week, stuck }) {
   const bars = student.steps.map(s => {
     const n = progress ? s.tasks.filter(t => progress.solved[t.id]).length : 0;
-    return `<i title="Ступень ${s.n}, ${esc(inline(s.name))}: ${n} из ${s.tasks.length}"><b style="height:${Math.round(100 * n / s.tasks.length)}%"></b></i>`;
+    return `<i title="Ступень ${s.n}: ${n} из ${s.tasks.length}"><b style="height:${Math.round(100 * n / s.tasks.length)}%"></b></i>`;
   }).join('');
   const error = mentorErrors[student.handle];
   return `<tr><th scope="row"><a href="#${esc(student.handle)}">${esc(student.handle)}</a></th>

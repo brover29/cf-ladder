@@ -5,20 +5,19 @@ const PROBLEMS = new Map(PROBLEM_LIST.trim().split('\n').map(line => {
   return [id, { id, contest: Number(contest), index, rating: Number(rating), name }];
 }));
 
-const STUDENTS = Object.entries(LADDERS).map(([handle, steps]) => {
+const STUDENTS = Object.entries(LADDERS).map(([handle, list]) => {
   const tasks = [];
-  return {
-    handle, tasks,
-    steps: steps.map(([name, read, ids], i) => ({
-      n: i + 1, name, read,
-      tasks: ids.split(' ').map(id => {
-        const task = { ...PROBLEMS.get(id), step: i + 1, n: tasks.length + 1 };
-        tasks.push(task);
-        return task;
-      }),
-    })),
-  };
+  const steps = list.map((ids, i) => {
+    const chosen = ids.split(' ').map(id => PROBLEMS.get(id));
+    const level = chosen.reduce((sum, t) => sum + t.rating, 0) / chosen.length;     // средняя сложность ступени
+    const own = chosen.map((t, k) => ({ ...t, step: i + 1, n: tasks.length + k + 1, level }));
+    tasks.push(...own);
+    return { n: i + 1, tasks: own };
+  });
+  return { handle, steps, tasks };
 });
+
+const theoryOf = task => THEORY.filter(([, , ids]) => ids.split(' ').includes(task.id));
 
 const problemUrl = t => `https://codeforces.com/problemset/problem/${t.contest}/${t.index}?locale=ru`;
 const editorialUrl = t => EDITORIALS[t.contest] ? `https://codeforces.com/blog/entry/${EDITORIALS[t.contest]}?locale=ru` : '';
@@ -120,7 +119,7 @@ const LONGEST = 3 * 3600e3;             // забытый таймер оста�
 const workKey = student => 'ladder-work:' + student.handle.toLowerCase();
 const readWork = student => store.get(workKey(student)) || { current: '', tasks: {} };
 const saveWork = (student, work) => store.set(workKey(student), work);
-const waitsOf = task => WAITS.find(([to]) => task.rating <= to).slice(1).map(m => m * 60e3);
+const waitsOf = task => WAITS.find(([to]) => task.level <= to).slice(1).map(m => m * 60e3);
 const entryOf = (work, id) => (work.tasks[id] = work.tasks[id] || { ms: 0, since: 0, open: 0 });
 const spentOn = (entry, now = Date.now()) => Math.min(LONGEST, entry.ms + (entry.since ? Math.max(0, now - entry.since) : 0));
 
