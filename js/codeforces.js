@@ -56,7 +56,10 @@ function cf(method, params) {
       if (data && data.status === 'OK') return data.result;
       const comment = data ? data.comment || '' : '';
       const temporary = !data || /limit|unavailable|temporar/i.test(comment);
-      if (!temporary) throw new Error(/not found/i.test(comment) ? 'Codeforces не знает такого хэндла' : 'Codeforces ответил: ' + comment);
+      if (!temporary) {
+        const unknown = /not found/i.test(comment);
+        throw Object.assign(new Error(unknown ? 'Codeforces не знает такого хэндла' : 'Codeforces ответил: ' + comment), { unknown });
+      }
       if (attempt >= 4) throw new Error('Codeforces сейчас не отвечает');
       await sleep(1000 * attempt + Math.random() * 1500);
     }
@@ -64,6 +67,30 @@ function cf(method, params) {
   const run = queue.then(job);
   queue = run.catch(() => {});
   return run;
+}
+
+/* ---------- Смена хэндла ---------- */
+
+/* Ученик записан под хэндлом, с которым собрана лесенка. Если он сменил хэндл,
+   user.info по старому возвращает нынешний, поэтому таблицу лесенок править не нужно. */
+const names = store.get('ladder-names') || {};              // { записанный хэндл: нынешний }
+const nameOf = student => names[student.handle] || student.handle;
+
+async function updateNames() {
+  const users = await cf('user.info', { handles: STUDENTS.map(s => s.handle).join(';'), checkHistoricHandles: true });
+  STUDENTS.forEach((s, i) => { names[s.handle] = users[i].handle; });
+  store.set('ladder-names', names);
+}
+
+async function submissionsOf(student, count) {
+  const ask = () => cf('user.status', { handle: nameOf(student), from: 1, count });
+  try { return await ask(); }
+  catch (e) {
+    const before = nameOf(student);
+    if (e.unknown) await updateNames();
+    if (nameOf(student) === before) throw e;
+    return ask();
+  }
 }
 
 /* ---------- Что решено ---------- */
@@ -104,9 +131,8 @@ function addSubmissions(progress, submissions) {
 
 async function refreshProgress(student) {
   const progress = readProgress(student) || { size: PROBLEMS.size, lastId: 0, lastSeen: 0, solved: {}, tries: {} };
-  const all = { handle: student.handle, from: 1, count: 10000 };
-  let list = await cf('user.status', progress.lastId ? { ...all, count: 100 } : all);
-  if (progress.lastId && list.length === 100 && list[99].id > progress.lastId) list = await cf('user.status', all);
+  let list = await submissionsOf(student, progress.lastId ? 100 : 10000);
+  if (progress.lastId && list.length === 100 && list[99].id > progress.lastId) list = await submissionsOf(student, 10000);
   addSubmissions(progress, list);
   progress.updated = Date.now();
   store.set(progressKey(student), progress);

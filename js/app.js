@@ -20,7 +20,7 @@ const two = n => String(n).padStart(2, '0');
 const digits = ms => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600); return (h ? h + ':' + two(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + two(s % 60); };
 const rich = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 const link = (url, text, cls = '') => `<a ${cls ? `class="${cls}" ` : ''}href="${url}" target="_blank" rel="noopener">${text}</a>`;
-const findStudent = h => STUDENTS.find(s => s.handle.toLowerCase() === h.toLowerCase());
+const findStudent = h => STUDENTS.find(s => [s.handle, nameOf(s)].some(x => x.toLowerCase() === h.toLowerCase()));
 
 /* ---------- Шарики: цвет показывает сложность, заполнение показывает результат ---------- */
 
@@ -57,14 +57,22 @@ function renderLogin(message = '') {
         <p class="error" role="alert">${message}</p></form></div>
     <div class="cloud big">${demo.map(([r, x, y]) => balloon(r, 'done fresh', `style="left:${x}%;top:${y}%;width:${13 + (r - 800) / 200}%"`)).join('')}</div>
   </div></header>`;
-  $('#enter').onsubmit = e => {
-    e.preventDefault();
-    const text = $('#handle').value.trim();
-    const student = findStudent(text);
-    if (!student) return renderLogin(`Хэндла «${esc(text)}» нет в списке группы. Проверь написание или напиши ментору.`);
-    store.set('ladder-me', student.handle);
-    location.hash = student.handle;
-  };
+  $('#enter').onsubmit = e => { e.preventDefault(); enter($('#handle').value.trim()); };
+}
+
+async function enter(text) {
+  const address = location.hash;
+  let student = findStudent(text);
+  if (!student) {                                           // вдруг это новый хэндл кого-то из списка
+    $('.error').textContent = 'Проверяю хэндл…';
+    let answer = `Хэндла «${esc(text)}» нет в списке группы. Проверь написание или напиши ментору.`;
+    try { await updateNames(); } catch (e) { if (!e.unknown) answer = `${esc(e.message)}. Попробуй ещё раз.`; }
+    if (location.hash !== address || view) return;          // пока ждали ответа, открыли другой экран
+    student = findStudent(text);
+    if (!student) return renderLogin(answer);
+  }
+  store.set('ladder-me', student.handle);
+  location.hash = student.handle;
 }
 
 /* ---------- Лесенка ---------- */
@@ -168,7 +176,7 @@ function tick() {
   $('.rail b').style.height = fill + 'px';
   if (!done && $('#clock')) $('#clock').textContent = digits(spent);
   const fresh = !done && states.includes('ready');
-  document.title = entry.since && !done ? `${fresh ? HINT_NAMES[states.indexOf('ready')] + ' готова' : digits(spent)}: ${task.name}` : `${view.student.handle}: лесенка`;
+  document.title = entry.since && !done ? `${fresh ? HINT_NAMES[states.indexOf('ready')] + ' готова' : digits(spent)}: ${task.name}` : `${nameOf(view.student)}: лесенка`;
 }
 setInterval(tick, 1000);
 
@@ -193,7 +201,7 @@ function renderLadder() {
   const { student, task } = view, { tasks, steps } = student;
   const done = tasks.filter(solvedAt).sort((a, b) => solvedAt(a) - solvedAt(b)), step = steps[task.step - 1];
   root.innerHTML = `<header class="sky"><div class="wrap">
-      <div class="intro"><h1>${esc(student.handle)}</h1>
+      <div class="intro"><h1>${esc(nameOf(student))}</h1>
         <p class="score"><b>${done.length}</b> из ${plural(tasks.length, 'задачи', 'задач', 'задач')}</p>
         <p>Ступень ${step.n} из ${steps.length}</p>
         <button class="plain" id="leave">Другой хэндл</button></div>
@@ -277,7 +285,7 @@ function mentorRow({ student, progress, done, week, stuck }) {
     return `<i title="Ступень ${s.n}: ${n} из ${s.tasks.length}"><b style="height:${Math.round(100 * n / s.tasks.length)}%"></b></i>`;
   }).join('');
   const error = mentorErrors[student.handle];
-  return `<tr><th scope="row"><a href="#${esc(student.handle)}">${esc(student.handle)}</a></th>
+  return `<tr><th scope="row"><a href="#${esc(student.handle)}">${esc(nameOf(student))}</a></th>
     <td data-l="Решено">${error && !progress ? `<span class="bad">${esc(error)}</span>` : progress ? `${done} из ${student.tasks.length}` : 'Загружаю…'}</td>
     <td data-l="Ступени 1–12"><span class="bars">${bars}</span></td>
     <td data-l="За 7 дней">${progress ? `<span class="${week ? 'good' : 'bad'}">${week}</span>` : '–'}</td>
@@ -307,6 +315,8 @@ function renderMentor(note = '') {
 let mentorRun = 0;
 async function updateMentor() {
   const run = ++mentorRun;
+  renderMentor('Обновляю…');
+  try { await updateNames(); } catch (e) { /* останутся прежние хэндлы */ }
   for (let i = 0; i < STUDENTS.length; i++) {
     if (run !== mentorRun || currentView()[0] !== 'mentor') return;
     renderMentor(`Обновляю: ${i + 1} из ${STUDENTS.length}`);
@@ -326,7 +336,11 @@ function route() {
   if (name === 'mentor') { window.scrollTo(0, 0); return updateMentor(); }
   const student = findStudent(name || store.get('ladder-me') || '');
   if (student && !name) return location.replace('#' + student.handle);
-  if (!student) { window.scrollTo(0, 0); return renderLogin(name ? `Хэндла «${esc(name)}» нет в списке группы. Проверь написание или напиши ментору.` : ''); }
+  if (!student) {
+    window.scrollTo(0, 0);
+    renderLogin();
+    return name && enter(name);
+  }
   openTask(student, id);
   view.picked = Boolean(id);
   if (previous !== student) { openSteps.clear(); shown.clear(); }
